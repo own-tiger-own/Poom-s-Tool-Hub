@@ -109,16 +109,22 @@
     .grid2, .compare { grid-template-columns: 1fr; }
     .row label { min-width: 80px; }
   }
+
+  .hint { font-size: 12px; color: #999; line-height: 1.6; margin: 0 0 12px; }
+  .vid-error { display: none; margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: #fff4f2; border: 1px solid #f3c9c2; color: #a8321f; font-size: 13px; line-height: 1.6; }
+  .vid-warn { display: none; margin-top: 10px; padding: 10px 12px; border-radius: 9px; background: #fef9ec; border: 1px solid #f0e0a8; color: #8a6a00; font-size: 12px; line-height: 1.6; }
+  #vid-result-player { width: 100%; max-height: 340px; border-radius: 10px; background: #000; display: block; margin-bottom: 12px; }
 </style>
 </head>
 <body>
 <div class="wrapper">
   <h1>🗜️ จัดการไฟล์</h1>
-  <p class="subtitle">ปรับขนาด · บีบอัด · แปลง JPG/PNG/HEIC และ PDF — ทำงานในเบราว์เซอร์ 100%</p>
+  <p class="subtitle">ปรับขนาด · บีบอัด · แปลง รูปภาพ (JPG/PNG/HEIC) · PDF · วิดีโอ (MP4/MOV) — ทำงานในเบราว์เซอร์ 100%</p>
 
   <div class="tab-bar">
     <button class="tab-btn active" onclick="switchTab('image')" id="tab-image">📷 รูปภาพ</button>
     <button class="tab-btn" onclick="switchTab('pdf')" id="tab-pdf">📄 PDF</button>
+    <button class="tab-btn" onclick="switchTab('video')" id="tab-video">🎬 วิดีโอ</button>
   </div>
 
   <!-- ===== IMAGE PANEL ===== -->
@@ -243,6 +249,104 @@
   </div>
 
 
+
+  <!-- ===== VIDEO PANEL ===== -->
+  <div id="panel-video" style="display:none;">
+    <div class="drop-zone" id="vid-drop" onclick="document.getElementById('vid-input').click()">
+      <span class="drop-icon">🎬</span>
+      <div class="drop-title">วางไฟล์วิดีโอที่นี่ หรือคลิกเพื่อเลือก</div>
+      <div class="drop-sub">MP4 · MOV (ลดขนาดไฟล์)</div>
+      <input type="file" id="vid-input" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" style="display:none">
+    </div>
+
+    <div id="vid-controls" style="display:none; margin-top:1.5rem;">
+      <div class="grid2">
+        <div class="stat-card"><div class="stat-label">ต้นฉบับ</div><div class="stat-val" id="vid-orig-dim">—</div><div class="stat-sub" id="vid-orig-info">—</div></div>
+        <div class="stat-card"><div class="stat-label">หลังบีบอัด (ประมาณ)</div><div class="stat-val" id="vid-new-dim">—</div><div class="stat-sub" id="vid-new-info">—</div></div>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <div class="card-title">ขนาดภาพ</div>
+          <div class="row"><label>ความละเอียด</label>
+            <select id="vid-res" onchange="vidUpdate()">
+              <option value="0">ตามต้นฉบับ</option>
+              <option value="1080">1080p (Full HD)</option>
+              <option value="720" selected>720p (HD)</option>
+              <option value="480">480p</option>
+              <option value="360">360p</option>
+            </select></div>
+          <div class="row"><label>เฟรมเรต</label>
+            <select id="vid-fps" onchange="vidUpdate()">
+              <option value="0">ตามต้นฉบับ</option>
+              <option value="30">ลดเหลือ 30 fps</option>
+              <option value="24">ลดเหลือ 24 fps</option>
+              <option value="15">ลดเหลือ 15 fps</option>
+            </select></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">ขนาดไฟล์</div>
+          <div class="row"><label>วิธีกำหนด</label>
+            <select id="vid-mode" onchange="vidModeChange()">
+              <option value="preset">เลือกระดับคุณภาพ</option>
+              <option value="target">กำหนดขนาดไฟล์เป้าหมาย</option>
+            </select></div>
+          <div class="row" id="vid-row-preset"><label>คุณภาพ</label>
+            <select id="vid-q" onchange="vidUpdate()">
+              <option value="high">สูง (ไฟล์ใหญ่กว่า)</option>
+              <option value="mid" selected>สมดุล (แนะนำ)</option>
+              <option value="low">ไฟล์เล็กสุด</option>
+            </select></div>
+          <div class="row" id="vid-row-target" style="display:none;"><label>ขนาดเป้าหมาย</label>
+            <div class="stepper">
+              <button class="stepper-btn left" onclick="vidStepTarget(-5)">−</button>
+              <input type="number" id="vid-target" min="1" value="50" oninput="vidUpdate()">
+              <button class="stepper-btn right" onclick="vidStepTarget(5)">+</button>
+            </div>
+            <span class="range-val" style="min-width:30px;">MB</span></div>
+          <div class="row"><label>เสียง</label>
+            <select id="vid-audio" onchange="vidUpdate()">
+              <option value="keep">คงเสียงเดิม</option>
+              <option value="low">ลดคุณภาพเสียง (เล็กลง)</option>
+              <option value="none">ไม่เอาเสียง</option>
+            </select></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">บันทึกเป็น</div>
+          <div class="row"><label>Format</label>
+            <select id="vid-fmt">
+              <option value="mp4">MP4 (H.264)</option>
+              <option value="mov">MOV (H.264)</option>
+            </select></div>
+        </div>
+      </div>
+
+      <p class="hint">⏱️ ใช้เวลาตามความยาววิดีโอและความแรงของเครื่อง · ระหว่างบีบอัดอย่าปิดหน้าเว็บหรือสลับไปแท็บอื่น · ไฟล์ใหญ่มาก (เกิน ~2 GB) อาจไม่สำเร็จ</p>
+      <button class="btn-main" id="vid-btn" onclick="vidProcess()">⚡ บีบอัดวิดีโอ</button>
+      <div class="progress-wrap" id="vid-progress">
+        <div class="progress-label" id="vid-progress-label">กำลังเตรียม...</div>
+        <div class="progress-bar"><div class="progress-fill" id="vid-progress-fill" style="width:0%"></div></div>
+        <button class="btn-reset" onclick="vidCancel()">⛔ ยกเลิก</button>
+      </div>
+      <div class="vid-error" id="vid-error"></div>
+    </div>
+
+    <div id="vid-output" style="display:none; margin-top:1.5rem;">
+      <hr class="divider">
+      <div style="font-size:13px;font-weight:600;margin-bottom:10px;color:#444;">ผลลัพธ์</div>
+      <video id="vid-result-player" controls playsinline></video>
+      <div class="grid2">
+        <div class="stat-card"><div class="stat-label">ต้นฉบับ</div><div class="stat-val" id="vid-os2">—</div></div>
+        <div class="stat-card"><div class="stat-label">ผลลัพธ์</div><div class="stat-val" id="vid-ns2">—</div><span class="badge" id="vid-chg" style="margin-top:4px;display:inline-block;"></span></div>
+      </div>
+      <div class="vid-warn" id="vid-warn"></div>
+      <button class="btn-dl" id="vid-dl-btn">⬇️ ดาวน์โหลดวิดีโอ</button>
+      <button class="btn-reset" onclick="vidReset()">🔄 เริ่มใหม่</button>
+    </div>
+  </div>
+
   <p style="text-align:center;font-size:11px;color:#bbb;margin-top:2.5rem;">ไฟล์ทั้งหมดประมวลผลในเบราว์เซอร์ของคุณ ไม่มีการอัปโหลดไปยังเซิร์ฟเวอร์</p>
 </div>
 
@@ -262,7 +366,7 @@ if (typeof pdfjsLib !== 'undefined') {
 }
 
 function switchTab(t) {
-  ['image','pdf'].forEach(id => {
+  ['image','pdf','video'].forEach(id => {
     document.getElementById('panel-'+id).style.display = (t===id)?'':'none';
     document.getElementById('tab-'+id).classList.toggle('active', t===id);
   });
@@ -622,6 +726,285 @@ function pdfReset() {
   document.getElementById('pdf-output').style.display = 'none';
   document.getElementById('pdf-input').value = '';
   document.getElementById('pdf-page-grid').innerHTML = '';
+}
+
+
+/* ====================================================== */
+/* ====== VIDEO (MP4 / MOV) — Mediabunny + WebCodecs ====== */
+/* ====================================================== */
+const MB_URL = 'https://cdn.jsdelivr.net/npm/mediabunny@1.65.2/dist/bundles/mediabunny.min.mjs';
+let MB = null;
+async function loadMediabunny() {
+  if (!MB) MB = await import(MB_URL);   // loaded only when the video tab is used
+  return MB;
+}
+
+/* VIDEO-PURE-START */
+function vidEven(n) { n = Math.round(n); if (n % 2) n -= 1; return Math.max(2, n); }
+// Scale so the SHORTER side equals shortSide (so 720p works for portrait phone videos too). Never upscales.
+function vidTargetDims(w, h, shortSide) {
+  const short = Math.min(w, h);
+  if (!shortSide || short <= shortSide) return { w: w, h: h, resize: false };
+  const s = shortSide / short;
+  return { w: vidEven(w * s), h: vidEven(h * s), resize: true };
+}
+const VID_BPP = { high: 0.10, mid: 0.06, low: 0.035 };   // bits per pixel per frame
+function vidCalcBitrate(o) {
+  let b;
+  if (o.mode === 'target') {
+    b = (o.targetBytes * 8 * 0.97) / o.duration - o.audioBps;
+  } else {
+    b = o.w * o.h * o.fps * VID_BPP[o.preset];
+    if (o.origVideoBps) b = Math.min(b, o.origVideoBps * 0.85);   // never bigger than ~85% of the original
+  }
+  return Math.max(100000, Math.round(b));
+}
+function vidEstimateBytes(videoBps, audioBps, duration) {
+  return Math.round((videoBps + audioBps) * duration / 8 * 1.02);
+}
+function vidFmtDuration(sec) {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+}
+/* VIDEO-PURE-END */
+
+let vidFile = null, vidInfo = null, vidConversion = null, vidCancelled = false, vidOutUrl = null, vidWakeLock = null;
+
+const vidDZ = document.getElementById('vid-drop');
+vidDZ.addEventListener('dragover', e => { e.preventDefault(); vidDZ.classList.add('drag-over'); });
+vidDZ.addEventListener('dragleave', () => vidDZ.classList.remove('drag-over'));
+vidDZ.addEventListener('drop', e => { e.preventDefault(); vidDZ.classList.remove('drag-over'); vidLoad(e.dataTransfer.files[0]); });
+document.getElementById('vid-input').addEventListener('change', e => vidLoad(e.target.files[0]));
+
+function vidShowError(msg) {
+  const el = document.getElementById('vid-error');
+  el.textContent = msg; el.style.display = msg ? 'block' : 'none';
+}
+
+async function vidLoad(f) {
+  if (!f) return;
+  const name = (f.name || '').toLowerCase();
+  if (!/\.(mp4|mov|m4v)$/.test(name) && !/^video\/(mp4|quicktime)$/.test(f.type)) {
+    alert('รองรับเฉพาะไฟล์วิดีโอ .mp4 และ .mov');
+    return;
+  }
+  vidResetOutput();
+  vidShowError('');
+  const title = vidDZ.querySelector('.drop-title');
+  title.textContent = 'กำลังอ่านไฟล์วิดีโอ...';
+  let input = null;
+  try {
+    const mb = await loadMediabunny();
+    input = new mb.Input({ source: new mb.BlobSource(f), formats: mb.ALL_FORMATS });
+    const vTrack = await input.getPrimaryVideoTrack();
+    if (!vTrack) throw new Error('NO_VIDEO_TRACK');
+    const aTrack = await input.getPrimaryAudioTrack();
+    const duration = await input.computeDuration();
+    let fps = null;
+    try { const st = await vTrack.computePacketStats(200); if (st && st.averagePacketRate > 0) fps = st.averagePacketRate; } catch (e) {}
+    vidFile = f;
+    vidInfo = { w: vTrack.displayWidth, h: vTrack.displayHeight, duration: duration, fps: fps, hasAudio: !!aTrack };
+  } catch (err) {
+    console.error('Video load failed:', err);
+    title.textContent = 'วางไฟล์วิดีโอที่นี่ หรือคลิกเพื่อเลือก';
+    alert(err && err.message === 'NO_VIDEO_TRACK'
+      ? 'ไม่พบภาพวิดีโอในไฟล์นี้'
+      : 'อ่านไฟล์วิดีโอนี้ไม่ได้ หรือโหลดตัวประมวลผลวิดีโอไม่สำเร็จ\n\nตรวจสอบอินเทอร์เน็ต แล้วลองใหม่อีกครั้ง\nรายละเอียด: ' + (err && err.message ? err.message : err));
+    return;
+  } finally {
+    if (input && input.dispose) input.dispose();
+  }
+  title.textContent = 'วางไฟล์วิดีโอที่นี่ หรือคลิกเพื่อเลือก';
+
+  document.getElementById('vid-orig-dim').textContent = vidInfo.w + ' × ' + vidInfo.h;
+  document.getElementById('vid-orig-info').textContent =
+    fmtSize(vidFile.size) + ' · ' + vidFmtDuration(vidInfo.duration) + (vidInfo.fps ? ' · ' + Math.round(vidInfo.fps) + ' fps' : '') + (vidInfo.hasAudio ? '' : ' · ไม่มีเสียง');
+  const fpsSel = document.getElementById('vid-fps');
+  fpsSel.disabled = !vidInfo.fps;
+  if (!vidInfo.fps) fpsSel.value = '0';
+  document.getElementById('vid-audio').disabled = !vidInfo.hasAudio;
+  document.getElementById('vid-controls').style.display = 'block';
+  vidUpdate();
+}
+
+function vidPlan() {
+  const info = vidInfo;
+  const shortSide = parseInt(document.getElementById('vid-res').value) || 0;
+  const d = vidTargetDims(info.w, info.h, shortSide);
+  const fpsSel = parseInt(document.getElementById('vid-fps').value) || 0;
+  const applyFps = (fpsSel && info.fps && fpsSel < info.fps - 0.5) ? fpsSel : 0;   // only ever lower the frame rate
+  const fpsEff = applyFps || info.fps || 30;
+  const audioMode = info.hasAudio ? document.getElementById('vid-audio').value : 'none';
+  const audioBps = audioMode === 'none' ? 0 : (audioMode === 'low' ? 64000 : 128000);
+  const mode = document.getElementById('vid-mode').value;
+  const targetMB = Math.max(1, parseFloat(document.getElementById('vid-target').value) || 1);
+  const origTotalBps = info.duration > 0 ? vidFile.size * 8 / info.duration : 0;
+  const origVideoBps = origTotalBps ? Math.max(100000, origTotalBps - (info.hasAudio ? 128000 : 0)) : 0;
+  const vBps = vidCalcBitrate({
+    w: d.w, h: d.h, fps: fpsEff, mode: mode, preset: document.getElementById('vid-q').value,
+    targetBytes: targetMB * 1048576, duration: info.duration, audioBps: audioBps, origVideoBps: origVideoBps
+  });
+  return { w: d.w, h: d.h, resize: d.resize, fps: applyFps, vBps: vBps, audioMode: audioMode, audioBps: audioBps,
+           fmt: document.getElementById('vid-fmt').value, estBytes: vidEstimateBytes(vBps, audioBps, info.duration) };
+}
+
+function vidUpdate() {
+  if (!vidInfo) return;
+  const p = vidPlan();
+  document.getElementById('vid-new-dim').textContent = p.w + ' × ' + p.h;
+  let t = '≈ ' + fmtSize(p.estBytes) + ' · ' + (p.vBps / 1e6).toFixed(2) + ' Mbps';
+  if (p.estBytes >= vidFile.size * 0.95) t += ' · อาจไม่เล็กกว่าเดิม';
+  document.getElementById('vid-new-info').textContent = t;
+}
+
+function vidModeChange() {
+  const m = document.getElementById('vid-mode').value;
+  document.getElementById('vid-row-preset').style.display = m === 'preset' ? '' : 'none';
+  document.getElementById('vid-row-target').style.display = m === 'target' ? '' : 'none';
+  vidUpdate();
+}
+function vidStepTarget(delta) {
+  const el = document.getElementById('vid-target');
+  el.value = Math.max(1, (parseFloat(el.value) || 1) + delta);
+  vidUpdate();
+}
+
+/* VIDEO-CHECK-START */
+function vidReasonText(r) {
+  return ({
+    undecodable_source_codec: 'เบราว์เซอร์/เครื่องนี้ถอดรหัสวิดีโอหรือเสียงรูปแบบนี้ไม่ได้ (เช่น HEVC/H.265 จากไอโฟนบนบางเครื่อง) — ลองใช้ Safari หรือ Chrome/Edge รุ่นล่าสุดบนเครื่องที่รองรับ',
+    no_encodable_target_codec: 'เบราว์เซอร์นี้เข้ารหัสวิดีโอหรือเสียงในรูปแบบที่ต้องการไม่ได้',
+    unknown_source_codec: 'ไม่รู้จักรูปแบบการเข้ารหัสของไฟล์นี้',
+    cannot_copy: 'ไม่สามารถคัดลอกแทร็กนี้ไปยังไฟล์ใหม่ได้'
+  })[r] || r;
+}
+// A conversion can be "valid" while its VIDEO track was dropped (e.g. undecodable HEVC, audio still OK).
+// That would silently produce an audio-only file, so treat a dropped video track as a failure.
+function vidConversionProblem(conversion) {
+  const dropped = conversion.discardedTracks.filter(t => t.reason !== 'discarded_by_user');
+  const videoDropped = dropped.some(t => t.track.isVideoTrack());
+  if (conversion.isValid && !videoDropped) return null;
+  const reasons = Array.from(new Set(dropped.map(t => vidReasonText(t.reason))));
+  return reasons.join(' / ') || 'ไม่ทราบสาเหตุ';
+}
+/* VIDEO-CHECK-END */
+
+async function vidProcess() {
+  if (!vidFile || !vidInfo) return;
+  const btn = document.getElementById('vid-btn');
+  btn.disabled = true;
+  vidShowError('');
+  vidResetOutput();
+  vidCancelled = false;
+  const progWrap = document.getElementById('vid-progress');
+  const fill = document.getElementById('vid-progress-fill');
+  const label = document.getElementById('vid-progress-label');
+  progWrap.style.display = 'block';
+  fill.style.width = '0%';
+  label.textContent = 'กำลังโหลดตัวประมวลผลวิดีโอ...';
+  let input = null;
+  try {
+    if (navigator.wakeLock) { try { vidWakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+    const mb = await loadMediabunny();
+    const p = vidPlan();
+
+    const canEnc = await mb.canEncodeVideo('avc', { width: p.w, height: p.h, bitrate: p.vBps });
+    if (!canEnc) throw new Error('NO_AVC_ENCODER');
+
+    input = new mb.Input({ source: new mb.BlobSource(vidFile), formats: mb.ALL_FORMATS });
+    const output = new mb.Output({
+      format: p.fmt === 'mov' ? new mb.MovOutputFormat() : new mb.Mp4OutputFormat(),
+      target: new mb.BufferTarget()
+    });
+    const video = { codec: 'avc', bitrate: p.vBps };
+    if (p.resize) { video.width = p.w; video.height = p.h; video.fit = 'fill'; }
+    if (p.fps) video.frameRate = p.fps;
+    const audio = p.audioMode === 'none' ? { discard: true } : (p.audioMode === 'low' ? { bitrate: p.audioBps } : {});
+
+    const conversion = await mb.Conversion.init({ input: input, output: output, video: video, audio: audio });
+    vidConversion = conversion;
+    const problem = vidConversionProblem(conversion);
+    if (problem) throw new Error('INVALID::' + problem);
+    const lostAudio = conversion.discardedTracks.some(t => t.reason !== 'discarded_by_user' && t.track.isAudioTrack());
+
+    const startedAt = Date.now();
+    conversion.onProgress = function (pr) {
+      const pct = Math.min(100, Math.round(pr * 100));
+      fill.style.width = pct + '%';
+      let eta = '';
+      if (pr > 0.03) {
+        const remain = (Date.now() - startedAt) / pr * (1 - pr) / 1000;
+        eta = ' · เหลืออีกประมาณ ' + (remain >= 60 ? Math.floor(remain / 60) + ' นาที ' + Math.round(remain % 60) + ' วินาที' : Math.round(remain) + ' วินาที');
+      }
+      label.textContent = 'กำลังบีบอัด ' + pct + '%' + eta;
+    };
+    label.textContent = 'กำลังบีบอัด 0%';
+    await conversion.execute();
+
+    const buffer = output.target.buffer;
+    const mime = p.fmt === 'mov' ? 'video/quicktime' : 'video/mp4';
+    const blob = new Blob([buffer], { type: mime });
+    vidOutUrl = URL.createObjectURL(blob);
+    document.getElementById('vid-result-player').src = vidOutUrl;
+    document.getElementById('vid-os2').textContent = fmtSize(vidFile.size);
+    document.getElementById('vid-ns2').textContent = fmtSize(blob.size);
+    const d = Math.round((blob.size / vidFile.size) * 100);
+    const ch = document.getElementById('vid-chg');
+    if (d < 100) { ch.textContent = '−' + (100 - d) + '%'; ch.className = 'badge badge-green'; }
+    else { ch.textContent = '+' + (d - 100) + '%'; ch.className = 'badge badge-yellow'; }
+    const warn = document.getElementById('vid-warn');
+    if (lostAudio) { warn.textContent = '⚠️ ไม่สามารถเก็บเสียงต้นฉบับได้ในเบราว์เซอร์นี้ ไฟล์ผลลัพธ์จึงไม่มีเสียง'; warn.style.display = 'block'; }
+    else if (d >= 100) { warn.textContent = '⚠️ ไฟล์ใหม่ไม่เล็กกว่าเดิม — ลองลดความละเอียดหรือเลือกคุณภาพ "ไฟล์เล็กสุด"'; warn.style.display = 'block'; }
+    else { warn.style.display = 'none'; }
+    const base = vidFile.name.replace(/\.[^.]+$/, '');
+    document.getElementById('vid-dl-btn').onclick = function () {
+      const a = document.createElement('a');
+      a.href = vidOutUrl; a.download = base + '_compressed.' + p.fmt; a.click();
+    };
+    fill.style.width = '100%';
+    label.textContent = 'เสร็จสิ้น! ✓';
+    document.getElementById('vid-output').style.display = 'block';
+    document.getElementById('vid-output').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setTimeout(() => { progWrap.style.display = 'none'; }, 1500);
+  } catch (err) {
+    if (vidCancelled) {
+      progWrap.style.display = 'none';
+    } else {
+      console.error('Video compression failed:', err);
+      progWrap.style.display = 'none';
+      const m = err && err.message ? err.message : String(err);
+      if (m === 'NO_AVC_ENCODER') vidShowError('เบราว์เซอร์นี้เข้ารหัสวิดีโอ H.264 ไม่ได้ — ลองใช้ Chrome, Edge หรือ Safari รุ่นล่าสุดบนคอมพิวเตอร์/มือถือ');
+      else if (m.indexOf('INVALID::') === 0) vidShowError('ประมวลผลวิดีโอนี้ไม่ได้: ' + m.slice(9));
+      else vidShowError('บีบอัดไม่สำเร็จ: ' + m + ' (ถ้าไฟล์ใหญ่มาก อาจหน่วยความจำไม่พอ ลองลดความละเอียดหรือใช้ไฟล์ที่สั้นลง)');
+    }
+  } finally {
+    if (input && input.dispose) input.dispose();
+    vidConversion = null;
+    if (vidWakeLock) { try { vidWakeLock.release(); } catch (e) {} vidWakeLock = null; }
+    btn.disabled = false;
+  }
+}
+
+async function vidCancel() {
+  vidCancelled = true;
+  if (vidConversion) { try { await vidConversion.cancel(); } catch (e) {} }
+  document.getElementById('vid-progress').style.display = 'none';
+}
+
+function vidResetOutput() {
+  if (vidOutUrl) { URL.revokeObjectURL(vidOutUrl); vidOutUrl = null; }
+  const player = document.getElementById('vid-result-player');
+  if (player) { player.removeAttribute('src'); player.load(); }
+  document.getElementById('vid-output').style.display = 'none';
+}
+
+function vidReset() {
+  vidResetOutput();
+  vidFile = null; vidInfo = null;
+  vidShowError('');
+  document.getElementById('vid-controls').style.display = 'none';
+  document.getElementById('vid-input').value = '';
 }
 
 </script>
