@@ -102,11 +102,9 @@ select{height:30px;border-radius:7px;border:1px solid #ddd;background:#fff;color
       <input type="range" id="rot" min="-45" max="45" value="0" step="0.1" oninput="updateRotVal();rerender()">
       <span class="ctrl-val" id="rot-val">0°</span>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px;font-size:11px;color:#666;">
-      <div>มุมซ้ายบน</div><div>มุมขวาบน</div>
-    </div>
-    <div id="handles-info" style="font-size:11px;color:#aaa;">ลากจุดสีน้ำเงินบนรูปเพื่อปรับขอบบัตร</div>
-    <button class="btn-sec" id="reset-pts-btn" onclick="resetToAI()" style="margin-top:6px;">↩ รีเซ็ตกลับจุด AI</button>
+    <div id="handles-info" style="font-size:11px;color:#aaa;line-height:1.6;">ลากจุดมุมทั้ง 4 บนรูปเพื่อปรับขอบบัตร · ถ้าบัตรกลับหัว กด "กลับบัตร 180°"</div>
+    <button class="btn-sec" onclick="flipCard()" style="margin-top:6px;">🔄 กลับบัตร 180°</button>
+    <button class="btn-sec" id="reset-pts-btn" onclick="resetToAI()">↩ รีเซ็ตกลับจุดที่ AI ตรวจพบ</button>
   </div>
 
   <!-- 3. Color adjust -->
@@ -243,6 +241,8 @@ let aiCorners = [];          // last AI detection result
 let colorMode = 'color';
 let outFmt = 'jpeg';
 let dragging = null;         // {type:'corner'|'quad', ci, ox, oy}
+let srcUrl = null;           // object URL of the loaded image
+let srcPrev = null, prevScale = 1, srcPrevData = null, srcFullData = null;   // cached sources (preview / export)
 
 /* ══════════════════════════════════════════
    FILE LOAD
@@ -253,15 +253,62 @@ dz.addEventListener('dragleave', ()=>dz.classList.remove('over'));
 dz.addEventListener('drop', e=>{ e.preventDefault(); dz.classList.remove('over'); loadFile(e.dataTransfer.files[0]); });
 document.getElementById('fi').addEventListener('change', e=>loadFile(e.target.files[0]));
 
-function loadFile(f){
+const LIBHEIF_URL = 'https://cdn.jsdelivr.net/npm/libheif-js@1.19.8/libheif-wasm/libheif-bundle.js';
+function isHeic(f){ return /\.(heic|heif)$/i.test(f.name||'') || /image\/hei[cf]/i.test(f.type||''); }
+function loadScriptOnce(url){
+  return new Promise((res,rej)=>{
+    if(document.querySelector('script[data-src="'+url+'"]')) return res();
+    const s=document.createElement('script'); s.src=url; s.dataset.src=url;
+    s.onload=res; s.onerror=()=>rej(new Error('โหลดตัวแปลง HEIC ไม่สำเร็จ'));
+    document.head.appendChild(s);
+  });
+}
+function canvasToJpegBlob(cv){
+  return new Promise((res,rej)=>cv.toBlob(b=>b?res(b):rej(new Error('toBlob')),'image/jpeg',0.95));
+}
+async function heicToBlob(f){
+  // 1) the browser's own decoder (Safari, some Chromium builds)
+  try{
+    if(typeof createImageBitmap==='function'){
+      const bmp=await createImageBitmap(f);
+      const cv=document.createElement('canvas'); cv.width=bmp.width; cv.height=bmp.height;
+      cv.getContext('2d').drawImage(bmp,0,0); if(bmp.close) bmp.close();
+      return await canvasToJpegBlob(cv);
+    }
+  }catch(e){}
+  // 2) libheif-js (WASM, runs on the main thread, loaded only when needed)
+  await loadScriptOnce(LIBHEIF_URL);
+  const lib = (typeof libheif==='function') ? libheif() : libheif;     // the script's global is a factory: call it to get the module
+  const dec=new lib.HeifDecoder(); const imgs=dec.decode(new Uint8Array(await f.arrayBuffer()));   // must be a Uint8Array, not an ArrayBuffer
+  if(!imgs||!imgs.length) throw new Error('decode');
+  const im=imgs[0], w=im.get_width(), h=im.get_height();
+  const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+  const ctx=cv.getContext('2d'), id=ctx.createImageData(w,h);
+  await new Promise((res,rej)=>im.display(id,d=>d?res():rej(new Error('display'))));
+  ctx.putImageData(id,0,0);
+  return await canvasToJpegBlob(cv);
+}
+
+async function loadFile(f){
   if(!f) return;
-  const reader = new FileReader();
-  reader.onload = ev => {
-    const img = new Image();
-    img.onload = () => { srcImg = img; onImageLoaded(); };
-    img.src = ev.target.result;
-  };
-  reader.readAsDataURL(f);
+  let blob=f;
+  const title=dz.querySelector('.drop-title'), oldTitle=title.textContent;
+  if(isHeic(f)){
+    title.textContent='กำลังแปลงไฟล์ HEIC...';
+    try{ blob=await heicToBlob(f); }
+    catch(e){
+      console.error('HEIC failed',e); title.textContent=oldTitle;
+      alert('เปิดไฟล์ HEIC นี้ไม่ได้\n\nลองใช้ Safari หรือส่งออกรูปเป็น JPG จากแอปรูปภาพก่อน');
+      return;
+    }
+    title.textContent=oldTitle;
+  }
+  if(srcUrl) URL.revokeObjectURL(srcUrl);
+  srcUrl=URL.createObjectURL(blob);
+  const img=new Image();
+  img.onload=()=>{ srcImg=img; onImageLoaded(); };
+  img.onerror=()=>alert('เปิดไฟล์รูปนี้ไม่ได้');
+  img.src=srcUrl;
 }
 
 function onImageLoaded(){
@@ -277,6 +324,7 @@ function onImageLoaded(){
   ec.width  = Math.round(srcImg.naturalWidth  * displayScale);
   ec.height = Math.round(srcImg.naturalHeight * displayScale);
 
+  prepSource();
   showSections();
   document.getElementById('ai-status').style.display = 'block';
   document.getElementById('ai-msg').textContent = '🔍 กำลังตรวจหาขอบบัตร...';
@@ -287,7 +335,6 @@ function onImageLoaded(){
     bindQuadDrag();
     rerender();
     document.getElementById('export-btn').disabled = false;
-    document.getElementById('ai-status').style.display = 'none';
   }, 80);
 }
 
@@ -324,98 +371,438 @@ function showSections(){
 }
 
 /* ══════════════════════════════════════════
-   AI DETECTION  (edge-based heuristic)
-   Finds the largest axis-aligned light rectangle
-   in the image that has a card-like aspect ratio.
+   AI DETECTION  (Canny edges + Hough lines -> best card-shaped quadrilateral)
+   Handles tilted cards and perspective; works on a 480px working copy.
 ══════════════════════════════════════════ */
+/* CARD-DETECT-START */
+const CD_RATIO = 85.6 / 54;
+const CD_P = { frac: 0.05, sup: 0.75, sigma: 0.10 };   // scoring weights (tuned on test scenes)
+
+function cdGauss5(src, w, h) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  const k = [1, 4, 6, 4, 1];
+  for (let y = 0; y < h; y++) {
+    const r = y * w;
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let t = -2; t <= 2; t++) { let xx = x + t; if (xx < 0) xx = 0; else if (xx >= w) xx = w - 1; s += src[r + xx] * k[t + 2]; }
+      tmp[r + x] = s / 16;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let t = -2; t <= 2; t++) { let yy = y + t; if (yy < 0) yy = 0; else if (yy >= h) yy = h - 1; s += tmp[yy * w + x] * k[t + 2]; }
+      out[y * w + x] = s / 16;
+    }
+  }
+  return out;
+}
+
+// Stage 1: gradients + non-max suppression using the strongest colour channel
+function cdGrad(rgba, w, h) {
+  const N = w * h;
+  const P = [0, 1, 2].map(c => { const a = new Float32Array(N); for (let i = 0; i < N; i++) a[i] = rgba[4 * i + c]; return cdGauss5(a, w, h); });
+  const mag = new Float32Array(N), gxA = new Float32Array(N), gyA = new Float32Array(N);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x; let best = -1, bgx = 0, bgy = 0;
+      for (let c = 0; c < 3; c++) {
+        const p = P[c];
+        const gx = (p[i - w + 1] + 2 * p[i + 1] + p[i + w + 1]) - (p[i - w - 1] + 2 * p[i - 1] + p[i + w - 1]);
+        const gy = (p[i + w - 1] + 2 * p[i + w] + p[i + w + 1]) - (p[i - w - 1] + 2 * p[i - w] + p[i - w + 1]);
+        const m = gx * gx + gy * gy;
+        if (m > best) { best = m; bgx = gx; bgy = gy; }
+      }
+      mag[i] = Math.sqrt(best); gxA[i] = bgx; gyA[i] = bgy;
+    }
+  }
+  const nms = new Float32Array(N), ang = new Int16Array(N).fill(-1), dirA = new Int16Array(N).fill(-1);
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const i = y * w + x, m = mag[i];
+      if (m < 1) continue;
+      let a = Math.atan2(gyA[i], gxA[i]) * 180 / Math.PI; if (a < 0) a += 180;
+      let n1, n2;
+      if (a < 22.5 || a >= 157.5) { n1 = mag[i - 1]; n2 = mag[i + 1]; }
+      else if (a < 67.5) { n1 = mag[i - w - 1]; n2 = mag[i + w + 1]; }
+      else if (a < 112.5) { n1 = mag[i - w]; n2 = mag[i + w]; }
+      else { n1 = mag[i - w + 1]; n2 = mag[i + w - 1]; }
+      if (m >= n1 && m >= n2) { nms[i] = m; ang[i] = Math.min(179, Math.round(a)); let dd = Math.atan2(gyA[i], gxA[i]) * 180 / Math.PI; if (dd < 0) dd += 360; dirA[i] = Math.min(359, Math.round(dd)); }
+    }
+  }
+  const vals = [];
+  for (let i = 0; i < N; i++) if (nms[i] > 0) vals.push(nms[i]);
+  vals.sort((a, b) => a - b);
+  return { nms: nms, ang: ang, dir: dirA, vals: vals, w: w, h: h };
+}
+
+// Stage 2: hysteresis threshold at a given percentile of the NMS magnitudes. Returns {edge, ori} (ori = gradient direction 0..179, -1 = none)
+function cdHyst(g, pct) {
+  const nms = g.nms, ang = g.ang, vals = g.vals, w = g.w, h = g.h, N = w * h;
+  const hi = Math.max(30, vals.length ? vals[Math.floor(vals.length * pct)] : 0), lo = hi * 0.45;
+  const edge = new Uint8Array(N), stack = [];
+  for (let i = 0; i < N; i++) if (nms[i] >= hi) { edge[i] = 1; stack.push(i); }
+  while (stack.length) {
+    const i = stack.pop(), x = i % w, y = (i - x) / w;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const xx = x + dx, yy = y + dy;
+      if (xx < 2 || yy < 2 || xx >= w - 2 || yy >= h - 2) continue;
+      const j = yy * w + xx;
+      if (!edge[j] && nms[j] >= lo) { edge[j] = 1; stack.push(j); }
+    }
+  }
+  const ori = new Int16Array(N).fill(-1), dir = new Int16Array(N).fill(-1);
+  for (let i = 0; i < N; i++) if (edge[i]) { ori[i] = ang[i]; dir[i] = g.dir[i]; }
+  return { edge, ori, dir };
+}
+function cdEdges(rgba, w, h, pct) { return cdHyst(cdGrad(rgba, w, h), pct || 0.85); }
+
+// Hough transform restricted to the local gradient direction -> list of strong lines {t,c,s,r,v}
+function cdLines(edge, ori, w, h) {
+  const nT = 180, rhoOff = w + 2, nR = w + Math.ceil(Math.hypot(w, h)) + 8;   // rho spans [-w, diagonal]
+  const acc = new Int32Array(nT * nR);
+  const cosT = new Float32Array(nT), sinT = new Float32Array(nT);
+  for (let t = 0; t < nT; t++) { cosT[t] = Math.cos(t * Math.PI / 180); sinT[t] = Math.sin(t * Math.PI / 180); }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (!edge[i]) continue;
+    const o = ori[i];
+    for (let d = -3; d <= 3; d++) {
+      let t = o + d; if (t < 0) t += 180; else if (t >= 180) t -= 180;
+      acc[t * nR + Math.round(x * cosT[t] + y * sinT[t]) + rhoOff]++;
+    }
+  }
+  const S = new Int32Array(nT * nR);
+  let M = 0;
+  for (let t = 0; t < nT; t++) for (let r = 1; r < nR - 1; r++) {
+    const v = acc[t * nR + r - 1] + acc[t * nR + r] + acc[t * nR + r + 1];
+    S[t * nR + r] = v; if (v > M) M = v;
+  }
+  const thr = Math.max(25, 0.18 * M), cand = [];
+  for (let t = 0; t < nT; t++) for (let r = 5; r < nR - 5; r++) {
+    const v = S[t * nR + r]; if (v < thr) continue;
+    let isMax = true;
+    for (let dt = -4; dt <= 4 && isMax; dt++) {
+      let tt = t + dt; if (tt < 0 || tt >= nT) continue;
+      for (let dr = -3; dr <= 3; dr++) { const u = S[tt * nR + r + dr]; if (u > v || (u === v && (dt < 0 || (dt === 0 && dr < 0)))) { isMax = false; break; } }
+    }
+    if (isMax) cand.push({ t: t, r: r - rhoOff, v: v });
+  }
+  cand.sort((a, b) => b.v - a.v);
+  const lines = [], perBucket = new Array(18).fill(0);
+  for (const c of cand) {
+    const bk = Math.floor(c.t / 10);
+    if (perBucket[bk] >= 14) continue;
+    let dup = false;
+    for (const l of lines) {
+      let dt = Math.abs(l.t - c.t), rb = c.r;
+      if (dt > 90) { dt = 180 - dt; rb = -c.r; }
+      if (dt <= 4 && Math.abs(l.r - rb) <= 3) { dup = true; break; }
+    }
+    if (!dup) { lines.push({ t: c.t, c: cosT[c.t], s: sinT[c.t], r: c.r, v: c.v }); perBucket[bk]++; if (lines.length >= 100) break; }
+  }
+  return lines;
+}
+
+function cdIntersect(a, b) {
+  const det = a.c * b.s - a.s * b.c;
+  if (Math.abs(det) < 0.17) return null;
+  return [(a.r * b.s - a.s * b.r) / det, (a.c * b.r - a.r * b.c) / det];
+}
+function cdSep(a, b, w, h) {
+  const cx = w / 2, cy = h / 2, d = cx * a.c + cy * a.s;
+  const px = cx + (a.r - d) * a.c, py = cy + (a.r - d) * a.s;
+  return Math.abs(px * b.c + py * b.s - b.r);
+}
+function cdAngDiff(a, b) { let d = Math.abs(a - b); return d > 90 ? 180 - d : d; }
+
+function cdSideSupport(A, B, ori, w, h) {
+  const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy);
+  if (L < 5) return 0;
+  const n = Math.max(8, Math.floor(L / 1.5));
+  let normal = Math.atan2(dy, dx) * 180 / Math.PI + 90; normal = ((normal % 180) + 180) % 180;
+  let ok = 0, tot = 0;
+  for (let k = 0; k <= n; k++) {
+    const t = 0.05 + 0.9 * k / n;
+    const x = Math.round(A[0] + dx * t), y = Math.round(A[1] + dy * t);
+    tot++;
+    let found = false;
+    for (let yy = y - 2; yy <= y + 2 && !found; yy++) {
+      if (yy < 0 || yy >= h) continue;
+      for (let xx = x - 2; xx <= x + 2; xx++) {
+        if (xx < 0 || xx >= w) continue;
+        const o = ori[yy * w + xx];
+        if (o >= 0 && cdAngDiff(o, normal) <= 22) { found = true; break; }
+      }
+    }
+    if (found) ok++;
+  }
+  return ok / tot;
+}
+
+function cdEvalQuad(Q, ori, w, h) {
+  const cs = Q.map(p => p); 
+  for (let i = 0; i < 4; i++) {
+    const p = cs[i];
+    if (p[0] < -0.04 * w || p[0] > 1.04 * w || p[1] < -0.04 * h || p[1] > 1.04 * h) return null;
+  }
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = cs[i], b = cs[(i + 1) % 4], c = cs[(i + 2) % 4];
+    const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cr) < 1e-6) return null;
+    const sg = cr > 0 ? 1 : -1;
+    if (sign && sg !== sign) return null;
+    sign = sg;
+  }
+  let area = 0;
+  for (let i = 0; i < 4; i++) { const a = cs[i], b = cs[(i + 1) % 4]; area += a[0] * b[1] - b[0] * a[1]; }
+  area = Math.abs(area) / 2;
+  const frac = area / (w * h);
+  if (frac < 0.05 || frac > 0.97) return null;
+  const len = [0, 1, 2, 3].map(i => Math.hypot(cs[(i + 1) % 4][0] - cs[i][0], cs[(i + 1) % 4][1] - cs[i][1]));
+  const l1 = (len[0] + len[2]) / 2, l2 = (len[1] + len[3]) / 2;
+  const aspect = Math.max(l1, l2) / Math.min(l1, l2);
+  if (aspect < 1.22 || aspect > 2.15) return null;
+  if (Math.abs(len[0] - len[2]) / Math.max(len[0], len[2]) > 0.4 || Math.abs(len[1] - len[3]) / Math.max(len[1], len[3]) > 0.4) return null;
+  const sup = [0, 1, 2, 3].map(i => cdSideSupport(cs[i], cs[(i + 1) % 4], ori, w, h));
+  const supTerm = Math.pow(sup[0] * sup[1] * sup[2] * sup[3], CD_P.sup);   // a side with little edge evidence is punished hard
+  const aspectTerm = Math.exp(-0.5 * Math.pow(Math.log(aspect / CD_RATIO) / CD_P.sigma, 2));
+  const score = supTerm * Math.pow(frac, CD_P.frac) * aspectTerm;
+  return { score: score, support: sup, aspect: aspect, frac: frac };
+}
+
+function cdFitLine(pts, orig) {
+  if (pts.length < 10) return orig;
+  let mx = 0, my = 0;
+  for (const p of pts) { mx += p[0]; my += p[1]; }
+  mx /= pts.length; my /= pts.length;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const p of pts) { const dx = p[0] - mx, dy = p[1] - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+  const phi = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const c = -Math.sin(phi), s = Math.cos(phi);
+  return { c: c, s: s, r: mx * c + my * s, t: orig.t, v: orig.v };
+}
+
+// Total-least-squares fit that repeatedly drops points far from the current line (card edge vs shadow edge mixes).
+function cdFitLineRobust(pts, orig) {
+  let cur = pts, line = cdFitLine(cur, orig);
+  if (pts.length < 10) return line;
+  for (let it = 0; it < 3; it++) {
+    const res = pts.map(p => Math.abs(p[0] * line.c + p[1] * line.s - line.r));
+    const sorted = res.slice().sort((a, b) => a - b), med = sorted[Math.floor(sorted.length / 2)];
+    const thr = Math.max(0.7, 2.5 * med);
+    const kept = pts.filter((p, i) => res[i] <= thr);
+    if (kept.length < 10 || kept.length === cur.length) break;
+    cur = kept; line = cdFitLine(cur, orig);
+  }
+  return line;
+}
+
+function cdRefine(lines4, ori, dir, w, h, corners) {
+  // lines4[i] is the line between corners[i] and corners[i+1].
+  // The card edge and its cast shadow are both strong edges a few px apart. Using the signed gradient direction
+  // (is the surface brighter on the inside or the outside?) plus "innermost cluster wins" picks the card edge, not the shadow.
+  const cx = (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]) / 4, cy = (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]) / 4;
+  const side = [];
+  let pos = 0, neg = 0;
+  for (let i = 0; i < 4; i++) {
+    const A = corners[i], B = corners[(i + 1) % 4], L = lines4[i];
+    const dx = B[0] - A[0], dy = B[1] - A[1], len2 = dx * dx + dy * dy;
+    const nrm = ((Math.atan2(dy, dx) * 180 / Math.PI + 90) % 180 + 180) % 180;
+    const inSign = (cx * L.c + cy * L.s - L.r) >= 0 ? 1 : -1;          // +1: inward is the +normal direction of the line
+    const nx = inSign * L.c, ny = inSign * L.s;
+    const pts = [];
+    const x0 = Math.max(2, Math.floor(Math.min(A[0], B[0]) - 6)), x1 = Math.min(w - 3, Math.ceil(Math.max(A[0], B[0]) + 6));
+    const y0 = Math.max(2, Math.floor(Math.min(A[1], B[1]) - 6)), y1 = Math.min(h - 3, Math.ceil(Math.max(A[1], B[1]) + 6));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const o = ori[y * w + x]; if (o < 0 || cdAngDiff(o, nrm) > 22) continue;
+      const dOff = (x * L.c + y * L.s - L.r) * inSign;                   // + = towards the card interior
+      if (Math.abs(dOff) > 5) continue;
+      const t = ((x - A[0]) * dx + (y - A[1]) * dy) / len2;
+      if (t < 0.06 || t > 0.94) continue;
+      const a = dir[y * w + x] * Math.PI / 180, pol = (Math.cos(a) * nx + Math.sin(a) * ny) >= 0 ? 1 : -1;   // +1: brighter inside
+      pts.push({ x: x, y: y, d: dOff, pol: pol });
+      if (Math.abs(dOff) <= 3) { if (pol > 0) pos++; else neg++; }
+    }
+    side.push(pts);
+  }
+  const P = pos >= neg ? 1 : -1;
+  const out = lines4.slice();
+  for (let i = 0; i < 4; i++) {
+    const pts = side[i].filter(q => q.pol === P);
+    const bins = new Array(11).fill(0);
+    for (const q of pts) bins[Math.round(q.d) + 5]++;
+    const mx = Math.max.apply(null, bins);
+    let pick = null;
+    if (mx >= 6) {   // the most populated cluster (sharp card edge beats blurry shadow edge and faint printed frame lines)
+      let bestScore = -1;
+      for (let b = 0; b <= 10; b++) { const sc = bins[b] + 0.5 * ((b > 0 ? bins[b - 1] : 0) + (b < 10 ? bins[b + 1] : 0)); if (sc > bestScore) { bestScore = sc; pick = b - 5; } }
+    }
+    let use = pick === null ? side[i].filter(q => Math.abs(q.d) <= 3) : pts.filter(q => Math.abs(q.d - pick) <= 1.5);
+    out[i] = cdFitLineRobust(use.map(q => [q.x, q.y]), lines4[i]);
+  }
+  const nc = [0, 1, 2, 3].map(i => cdIntersect(out[(i + 3) % 4], out[i]));
+  if (nc.some(p => !p)) return corners;
+  const lim = 0.06 * Math.min(w, h);
+  for (let i = 0; i < 4; i++) if (Math.hypot(nc[i][0] - corners[i][0], nc[i][1] - corners[i][1]) > lim) return corners;
+  return nc;
+}
+
+// Order corners so that index 0->1 is the card's long (top) edge and the card reads upright-ish.
+function cdOrder(cs) {
+  const cx = (cs[0][0] + cs[1][0] + cs[2][0] + cs[3][0]) / 4, cy = (cs[0][1] + cs[1][1] + cs[2][1] + cs[3][1]) / 4;
+  let o = cs.slice().sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));  // clockwise on screen
+  const d = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  if (d(o[0], o[1]) + d(o[2], o[3]) < d(o[1], o[2]) + d(o[3], o[0])) o = [o[1], o[2], o[3], o[0]];
+  // pick the long edge that is higher up in the image as the top edge
+  if ((o[0][1] + o[1][1]) > (o[2][1] + o[3][1])) o = [o[2], o[3], o[0], o[1]];
+  return o;
+}
+
+// Search one edge map for the best card-shaped quadrilateral
+function cdSearch(edge, ori, dir, w, h) {
+  const lines = cdLines(edge, ori, w, h);
+  if (lines.length < 4) return null;
+  const minSep = 0.10 * Math.min(w, h);
+  const pairs = [];
+  for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
+    if (cdAngDiff(lines[i].t, lines[j].t) > 20) continue;
+    if (cdSep(lines[i], lines[j], w, h) < minSep) continue;
+    pairs.push([i, j]);
+  }
+  let best = null;
+  const cands = [];
+  for (let a = 0; a < pairs.length; a++) for (let b = a + 1; b < pairs.length; b++) {
+    const P = pairs[a], Q = pairs[b];
+    if (P[0] === Q[0] || P[0] === Q[1] || P[1] === Q[0] || P[1] === Q[1]) continue;
+    const mp = (lines[P[0]].t + lines[P[1]].t) / 2, mq = (lines[Q[0]].t + lines[Q[1]].t) / 2;
+    if (cdAngDiff(mp, mq) < 55) continue;
+    const pi = lines[P[0]], pj = lines[P[1]], qi = lines[Q[0]], qj = lines[Q[1]];
+    const c0 = cdIntersect(pi, qi), c1 = cdIntersect(pi, qj), c2 = cdIntersect(pj, qj), c3 = cdIntersect(pj, qi);
+    if (!c0 || !c1 || !c2 || !c3) continue;
+    const Qd = [c0, c1, c2, c3];
+    const ev = cdEvalQuad(Qd, ori, w, h);
+    if (!ev) continue;
+    const cand = { score: ev.score, ev: ev, corners: Qd, sides: [pi, qj, pj, qi] };
+    if (ev.score >= 0.2) cands.push(cand);
+    if (!best || ev.score > best.score) best = cand;
+  }
+  if (!best) return null;
+  // A card lying on a sheet of paper / notebook: prefer a quad nested INSIDE the winner whose shape is clearly closer to a card.
+  const dev = q => Math.abs(Math.log(q.ev.aspect / CD_RATIO));
+  const inside = (pt, poly) => { let s = 0; for (let i = 0; i < 4; i++) { const a = poly[i], b = poly[(i + 1) % 4]; const cr = (b[0] - a[0]) * (pt[1] - a[1]) - (b[1] - a[1]) * (pt[0] - a[0]); const sg = cr > 0 ? 1 : -1; if (s && sg !== s) return false; s = sg; } return true; };
+  let inner = null;
+  for (const q of cands) {
+    if (q === best || q.score < 0.6 * best.score || dev(q) > dev(best) - 0.05) continue;
+    if (!q.corners.every(pt => inside(pt, best.corners))) continue;
+    if (!inner || q.score > inner.score) inner = q;
+  }
+  if (inner) best = inner;
+  const refined = cdRefine(best.sides, ori, dir, w, h, best.corners);   // sides[i] lies between corners[i] and corners[i+1]
+  return { corners: cdOrder(refined), score: best.score, support: best.ev.support, aspect: best.ev.aspect, frac: best.ev.frac, nLines: lines.length };
+}
+
+// Main entry. rgba: Uint8ClampedArray of a downscaled image. Returns {corners:[TL,TR,BR,BL], score, ...} or null.
+// Tries several edge sensitivities (a pale card on a pale surface needs a lower threshold) and keeps the best-scoring result.
+function cdDetect(rgba, w, h) {
+  const g = cdGrad(rgba, w, h);
+  let best = null;
+  for (const pct of [0.88, 0.76, 0.62]) {
+    const e = cdHyst(g, pct);
+    const r = cdSearch(e.edge, e.ori, e.dir, w, h);
+    if (r && (!best || r.score > best.score)) best = r;
+    if (best && best.score > 0.8) break;
+  }
+  return best;
+}
+/* CARD-DETECT-END */
+
+/* CARD-WARP-START */
+// Solve the 8 homography parameters mapping destination pixels (u,v) in [0,dw]x[0,dh] to source points (x,y).
+// q = [TL, TR, BR, BL] in source coordinates. Returns null if degenerate.
+function cdHomography(q, dw, dh) {
+  const dst = [[0, 0], [dw, 0], [dw, dh], [0, dh]], A = [];
+  for (let i = 0; i < 4; i++) {
+    const u = dst[i][0], v = dst[i][1], x = q[i][0], y = q[i][1];
+    A.push([u, v, 1, 0, 0, 0, -x * u, -x * v, x]);
+    A.push([0, 0, 0, u, v, 1, -y * u, -y * v, y]);
+  }
+  const n = 8;
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    const tmp = A[c]; A[c] = A[p]; A[p] = tmp;
+    const d = A[c][c];
+    if (Math.abs(d) < 1e-12) return null;
+    for (let k = c; k <= n; k++) A[c][k] /= d;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = A[r][c]; if (f) for (let k = c; k <= n; k++) A[r][k] -= f * A[c][k]; }
+  }
+  return A.map(row => row[n]);
+}
+// Perspective-correct warp with bilinear sampling. src: RGBA array (sw x sh). Returns RGBA Uint8ClampedArray (dw x dh).
+function cdWarp(src, sw, sh, q, dw, dh) {
+  const h = cdHomography(q, dw, dh), out = new Uint8ClampedArray(dw * dh * 4);
+  if (!h) return out;
+  for (let v = 0; v < dh; v++) {
+    for (let u = 0; u < dw; u++) {
+      const uu = u + 0.5, vv = v + 0.5, den = h[6] * uu + h[7] * vv + 1;
+      let x = (h[0] * uu + h[1] * vv + h[2]) / den - 0.5, y = (h[3] * uu + h[4] * vv + h[5]) / den - 0.5;
+      if (x < 0) x = 0; else if (x > sw - 1) x = sw - 1;
+      if (y < 0) y = 0; else if (y > sh - 1) y = sh - 1;
+      const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), fx = x - x0, fy = y - y0;
+      const i00 = (y0 * sw + x0) * 4, i10 = (y0 * sw + x1) * 4, i01 = (y1 * sw + x0) * 4, i11 = (y1 * sw + x1) * 4, o = (v * dw + u) * 4;
+      for (let c = 0; c < 3; c++) out[o + c] = src[i00 + c] * (1 - fx) * (1 - fy) + src[i10 + c] * fx * (1 - fy) + src[i01 + c] * (1 - fx) * fy + src[i11 + c] * fx * fy;
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+/* CARD-WARP-END */
+
+// Shrink in halving steps so every browser averages pixels (a single big drawImage jump can alias thin edges)
+function downscaleForDetect(img, maxSide){
+  let w=img.naturalWidth, h=img.naturalHeight, src=img;
+  const sc=Math.min(1, maxSide/Math.max(w,h));
+  const tw=Math.max(1,Math.round(w*sc)), th=Math.max(1,Math.round(h*sc));
+  while(w/2>=tw && h/2>=th){
+    const cv=document.createElement('canvas'); w=Math.floor(w/2); h=Math.floor(h/2); cv.width=w; cv.height=h;
+    const x=cv.getContext('2d'); x.imageSmoothingQuality='high'; x.drawImage(src,0,0,w,h); src=cv;
+  }
+  const cv=document.createElement('canvas'); cv.width=tw; cv.height=th;
+  const x=cv.getContext('2d'); x.imageSmoothingQuality='high'; x.drawImage(src,0,0,tw,th);
+  return {ctx:x, w:tw, h:th};
+}
+
 function aiDetect(){
-  const img = srcImg;
-  const sw = img.naturalWidth, sh = img.naturalHeight;
+  const sw=srcImg.naturalWidth, sh=srcImg.naturalHeight;
+  const ds=downscaleForDetect(srcImg, 480), dw=ds.w, dh=ds.h;
+  const kx=sw/dw, ky=sh/dh;
+  let res=null;
+  try{ res=cdDetect(ds.ctx.getImageData(0,0,dw,dh).data, dw, dh); }catch(e){ console.error('detect failed',e); }
 
-  // Downsample for speed
-  const DS = 4;
-  const dw = Math.round(sw/DS), dh = Math.round(sh/DS);
-  const offCv = document.createElement('canvas');
-  offCv.width = dw; offCv.height = dh;
-  const ctx = offCv.getContext('2d');
-  ctx.drawImage(img, 0, 0, dw, dh);
-  const pix = ctx.getImageData(0,0,dw,dh).data;
-
-  // Convert to grayscale & compute simple Sobel magnitude
-  const gray = new Uint8Array(dw*dh);
-  for(let i=0;i<dw*dh;i++){
-    const o=i*4;
-    gray[i] = Math.round(0.299*pix[o] + 0.587*pix[o+1] + 0.114*pix[o+2]);
-  }
-  function g(x,y){ x=Math.max(0,Math.min(dw-1,x)); y=Math.max(0,Math.min(dh-1,y)); return gray[y*dw+x]; }
-  const edgeH = new Uint8Array(dw*dh);
-  const edgeV = new Uint8Array(dw*dh);
-  for(let y=0;y<dh;y++) for(let x=0;x<dw;x++){
-    const sx = -g(x-1,y-1)-2*g(x-1,y)-g(x-1,y+1)+g(x+1,y-1)+2*g(x+1,y)+g(x+1,y+1);
-    const sy = -g(x-1,y-1)-2*g(x,y-1)-g(x+1,y-1)+g(x-1,y+1)+2*g(x,y+1)+g(x+1,y+1);
-    const mag = Math.sqrt(sx*sx+sy*sy);
-    edgeH[y*dw+x] = mag>40 ? 255 : 0;
-    edgeV[y*dw+x] = mag>40 ? 255 : 0;
-  }
-
-  // Project: find rows/cols with most edge density
-  const rowEdge = new Float32Array(dh);
-  const colEdge = new Float32Array(dw);
-  for(let y=0;y<dh;y++) for(let x=0;x<dw;x++){ rowEdge[y]+=edgeH[y*dw+x]; colEdge[x]+=edgeV[y*dw+x]; }
-
-  // Find top/bottom and left/right margins with high edge density
-  function findBoundary(arr, len, fromEnd){
-    const thresh = Math.max(...arr) * 0.15;
-    if(fromEnd){ for(let i=len-1;i>=0;i--) if(arr[i]>thresh) return i; return len-1; }
-    else        { for(let i=0;i<len;i++)   if(arr[i]>thresh) return i; return 0; }
-  }
-
-  let top   = findBoundary(rowEdge, dh, false);
-  let bot   = findBoundary(rowEdge, dh, true);
-  let left  = findBoundary(colEdge, dw, false);
-  let right = findBoundary(colEdge, dw, true);
-
-  // Add small padding
-  const padH = Math.round(dh * 0.01), padV = Math.round(dw * 0.01);
-  top   = Math.max(0,       top   - padH);
-  bot   = Math.min(dh-1,    bot   + padH);
-  left  = Math.max(0,       left  - padV);
-  right = Math.min(dw-1,    right + padV);
-
-  // Validate aspect ratio — should be close to CR80 (85.6/54 ≈ 1.585)
-  const detW = (right-left)*DS, detH = (bot-top)*DS;
-  const detRatio = detW / detH;
-  const cardRatio = CARD_W_MM / CARD_H_MM;
-  const ratioOk = detRatio > 1.1 && detRatio < 2.2;
-  const sizeOk  = detW > sw*0.2 && detH > sh*0.15;
-
-  if(ratioOk && sizeOk){
-    corners = [
-      [left*DS,  top*DS],
-      [right*DS, top*DS],
-      [right*DS, bot*DS],
-      [left*DS,  bot*DS],
-    ];
-    aiCorners = corners.map(p=>[...p]);
-    showAiStatus('✅ พบขอบบัตรแล้ว ปรับได้ที่จุดสีน้ำเงิน', 'ok');
+  if(res && res.score>=0.25){
+    corners=res.corners.map(p=>[Math.max(0,Math.min(sw,(p[0]+0.5)*kx)), Math.max(0,Math.min(sh,(p[1]+0.5)*ky))]);   // +0.5: pixel centre -> pixel edge
+    aiCorners=corners.map(p=>[...p]);
+    if(res.score>=0.5) showAiStatus('✅ พบบัตรแล้ว ตรวจสอบกรอบ ถ้าไม่ตรงลากจุดมุมปรับได้','ok');
+    else showAiStatus('⚠️ พบกรอบที่ยังไม่แน่ใจ กรุณาตรวจสอบและลากจุดมุมปรับ','warn');
   } else {
-    // Fallback: center crop with card ratio
-    const margin = 0.08;
-    const cx = sw/2, cy = sh/2;
-    let cw, ch;
-    if(sw/sh > cardRatio){ ch = sh*(1-margin*2); cw = ch*cardRatio; }
-    else                  { cw = sw*(1-margin*2); ch = cw/cardRatio; }
-    corners = [
-      [cx-cw/2, cy-ch/2],
-      [cx+cw/2, cy-ch/2],
-      [cx+cw/2, cy+ch/2],
-      [cx-cw/2, cy+ch/2],
-    ];
-    aiCorners = corners.map(p=>[...p]);
-    showAiStatus('⚠️ ไม่พบขอบชัดเจน กรุณาปรับจุดสีน้ำเงินเอง', 'warn');
+    // nothing card-like found: place a centred card-shaped frame to adjust by hand
+    const cardRatio=CARD_W_MM/CARD_H_MM, margin=0.12, cx=sw/2, cy=sh/2;
+    let cw,ch;
+    if(sw/sh>cardRatio){ ch=sh*(1-margin*2); cw=ch*cardRatio; } else { cw=sw*(1-margin*2); ch=cw/cardRatio; }
+    corners=[[cx-cw/2,cy-ch/2],[cx+cw/2,cy-ch/2],[cx+cw/2,cy+ch/2],[cx-cw/2,cy+ch/2]];
+    aiCorners=corners.map(p=>[...p]);
+    showAiStatus('⚠️ AI ไม่พบขอบบัตรชัดเจน (พื้นหลังกลืนกับบัตร หรือบัตรอยู่ชิดขอบภาพ) กรุณาลากจุดมุมทั้ง 4 ไปที่มุมบัตร','warn');
   }
-
   positionHandles();
+}
+
+function flipCard(){
+  if(corners.length<4) return;
+  corners=[corners[2],corners[3],corners[0],corners[1]];
+  positionHandles(); rerender();
 }
 
 function showAiStatus(msg, type){
@@ -460,8 +847,10 @@ function bindHandles(){
     }, { passive:false });
   });
 
+  if(window.__cardWinBound) return;       // window-level listeners only once, however many photos are loaded
+  window.__cardWinBound = true;
   window.addEventListener('mousemove', onPointerMove);
-  window.addEventListener('touchmove', e=>onPointerMove(e.touches[0]), { passive:false });
+  window.addEventListener('touchmove', e=>{ if(dragging){ e.preventDefault(); onPointerMove(e.touches[0]); } }, { passive:false });
   window.addEventListener('mouseup',   ()=>dragging=null);
   window.addEventListener('touchend',  ()=>dragging=null);
 }
@@ -524,45 +913,38 @@ function insideQuad(px, py){
 }
 
 /* ══════════════════════════════════════════
-   PERSPECTIVE TRANSFORM  (4-pt → rectangle)
+   SOURCE CACHES + WARP HELPERS
 ══════════════════════════════════════════ */
-function perspectiveWarp(srcCanvas, srcPts, dstW, dstH){
-  // srcPts: [TL, TR, BR, BL] in srcCanvas space
-  const dst = document.createElement('canvas');
-  dst.width = dstW; dst.height = dstH;
-  const ctx = dst.getContext('2d');
-
-  // We compute a homography from srcPts → [0,0,dstW,dstH]
-  // using a scanline approach: for each dst pixel, find src pixel
-  const [TL,TR,BR,BL] = srcPts;
-  const sCtx = srcCanvas.getContext('2d');
-  const sData = sCtx.getImageData(0,0,srcCanvas.width,srcCanvas.height);
-  const dData = ctx.createImageData(dstW, dstH);
-
-  const sw = srcCanvas.width, sh = srcCanvas.height;
-
-  function lerp2(a,b,t){ return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t]; }
-
-  for(let y=0;y<dstH;y++){
-    const ty = y/dstH;
-    const left  = lerp2(TL, BL, ty);
-    const right = lerp2(TR, BR, ty);
-    for(let x=0;x<dstW;x++){
-      const tx = x/dstW;
-      const sx = left[0]+(right[0]-left[0])*tx;
-      const sy = left[1]+(right[1]-left[1])*ty;
-      const ix = Math.round(sx), iy = Math.round(sy);
-      if(ix<0||ix>=sw||iy<0||iy>=sh) continue;
-      const si = (iy*sw+ix)*4;
-      const di = (y*dstW+x)*4;
-      dData.data[di]   = sData.data[si];
-      dData.data[di+1] = sData.data[si+1];
-      dData.data[di+2] = sData.data[si+2];
-      dData.data[di+3] = 255;
-    }
+function prepSource(){
+  const nw=srcImg.naturalWidth, nh=srcImg.naturalHeight;
+  prevScale=Math.min(1, 1600/Math.max(nw,nh));
+  srcPrev=document.createElement('canvas');
+  srcPrev.width=Math.round(nw*prevScale); srcPrev.height=Math.round(nh*prevScale);
+  const x=srcPrev.getContext('2d'); x.imageSmoothingQuality='high'; x.drawImage(srcImg,0,0,srcPrev.width,srcPrev.height);
+  srcPrevData=null; srcFullData=null;
+}
+function getPrevData(){
+  if(!srcPrevData) srcPrevData=srcPrev.getContext('2d').getImageData(0,0,srcPrev.width,srcPrev.height);
+  return srcPrevData;
+}
+function getFullData(){
+  if(!srcFullData){
+    const cv=document.createElement('canvas'); cv.width=srcImg.naturalWidth; cv.height=srcImg.naturalHeight;
+    const x=cv.getContext('2d'); x.drawImage(srcImg,0,0);
+    srcFullData=x.getImageData(0,0,cv.width,cv.height);
   }
-  ctx.putImageData(dData, 0, 0);
-  return dst;
+  return srcFullData;
+}
+// full resolution when possible; very large photos fall back to the 1600px copy
+function getExportSource(){
+  if(srcImg.naturalWidth*srcImg.naturalHeight<=16e6){ try{ return {d:getFullData(), s:1}; }catch(e){ console.warn('full-res unavailable',e); } }
+  return {d:getPrevData(), s:prevScale};
+}
+function warpToCanvas(imgData, quad, dw, dh){
+  const out=cdWarp(imgData.data, imgData.width, imgData.height, quad, dw, dh);
+  const cv=document.createElement('canvas'); cv.width=dw; cv.height=dh;
+  cv.getContext('2d').putImageData(new ImageData(out,dw,dh),0,0);
+  return cv;
 }
 
 /* ══════════════════════════════════════════
@@ -645,7 +1027,7 @@ function _rerender(){
   if(!ec) return;
   const ectx = ec.getContext('2d');
   ectx.clearRect(0,0,ec.width,ec.height);
-  ectx.drawImage(srcImg,0,0,ec.width,ec.height);
+  ectx.drawImage(srcPrev,0,0,ec.width,ec.height);
 
   const rPts = getRotatedCorners().map(([x,y])=>[x*displayScale, y*displayScale]);
 
@@ -673,22 +1055,11 @@ function _rerender(){
   ectx.stroke();
   ectx.restore();
 
-  // ── Warp card ──
-  const rPtsSrc = getRotatedCorners();
+  // ── Warp card (from the cached preview-size copy) ──
   const CARD_PX_W = mm2px(CARD_W_MM, PREVIEW_DPI);
   const CARD_PX_H = mm2px(CARD_H_MM, PREVIEW_DPI);
-
-  // Build full-res source canvas from srcImg
-  const srcCv = document.createElement('canvas');
-  srcCv.width=srcImg.naturalWidth; srcCv.height=srcImg.naturalHeight;
-  srcCv.getContext('2d').drawImage(srcImg,0,0);
-
-  const warped = perspectiveWarp(srcCv, rPtsSrc, CARD_PX_W, CARD_PX_H);
-
-  // Clone for color fx
-  const fxCv = document.createElement('canvas');
-  fxCv.width=CARD_PX_W; fxCv.height=CARD_PX_H;
-  fxCv.getContext('2d').drawImage(warped,0,0);
+  const qPrev = getRotatedCorners().map(p=>[p[0]*prevScale, p[1]*prevScale]);
+  const fxCv = warpToCanvas(getPrevData(), qPrev, CARD_PX_W, CARD_PX_H);
   applyColorFx(fxCv);
 
   // Show card preview
@@ -770,18 +1141,11 @@ async function doExport(){
   btn.disabled=true; btn.textContent='⏳ กำลังสร้าง...';
 
   try {
-    const rPts = getRotatedCorners();
     const CARD_PX_W = mm2px(CARD_W_MM, EXPORT_DPI);
     const CARD_PX_H = mm2px(CARD_H_MM, EXPORT_DPI);
-
-    const srcCv = document.createElement('canvas');
-    srcCv.width=srcImg.naturalWidth; srcCv.height=srcImg.naturalHeight;
-    srcCv.getContext('2d').drawImage(srcImg,0,0);
-
-    const warped = perspectiveWarp(srcCv, rPts, CARD_PX_W, CARD_PX_H);
-    const fxCv = document.createElement('canvas');
-    fxCv.width=CARD_PX_W; fxCv.height=CARD_PX_H;
-    fxCv.getContext('2d').drawImage(warped,0,0);
+    const es = getExportSource();
+    const rPts = getRotatedCorners().map(p=>[p[0]*es.s, p[1]*es.s]);
+    const fxCv = warpToCanvas(es.d, rPts, CARD_PX_W, CARD_PX_H);
     applyColorFx(fxCv);
 
     if(outFmt==='docx'){
@@ -880,6 +1244,8 @@ function dlBlob(blob,name){
 
 function resetAll(){
   srcImg=null; corners=[]; aiCorners=[]; colorMode='color';
+  srcPrev=null; srcPrevData=null; srcFullData=null;
+  if(srcUrl){ URL.revokeObjectURL(srcUrl); srcUrl=null; }
   document.getElementById('rot').value=0;
   document.getElementById('rot-val').textContent='0°';
   document.getElementById('brightness').value=0;

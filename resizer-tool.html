@@ -413,11 +413,15 @@ async function tryNativeHeicDecode(f) {
 // libheif-js runs fully on the main thread (no Worker), so it works even in
 // sandboxed iframes that block Worker creation from blob: URLs.
 async function tryLibheifDecode(f) {
-  if (typeof libheif === 'undefined' || typeof libheif.HeifDecoder !== 'function') return null;
+  if (typeof libheif === 'undefined') return null;
   try {
+    // the script's global is a factory: call it once to get the module that holds HeifDecoder
+    if (!window.__libheifMod) window.__libheifMod = (typeof libheif === 'function') ? libheif() : libheif;
+    const lib = window.__libheifMod;
+    if (!lib || typeof lib.HeifDecoder !== 'function') return null;
     const buffer = await f.arrayBuffer();
-    const decoder = new libheif.HeifDecoder();
-    const images = decoder.decode(buffer);
+    const decoder = new lib.HeifDecoder();
+    const images = decoder.decode(new Uint8Array(buffer));    // must be a Uint8Array, not an ArrayBuffer
     if (!images || images.length === 0) return null;
     const image = images[0];
     const w = image.get_width();
